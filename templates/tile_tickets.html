@@ -248,7 +248,7 @@
 <body>
     <div class="header">
         <div class="header-left">
-            <a href="{{ url_for(\'tile_details\', query_key=selected_project) }}" class="back-btn">
+            <a href="{{ url_for('tile_details', query_key=selected_project) }}" class="back-btn">
                 ← Back to Summary
             </a>
             <div>
@@ -364,9 +364,9 @@
         <!-- Breadcrumb -->
         <div class="breadcrumb">
             <a href="{{ url_for('dashboard') }}">Dashboard</a> → 
-            <a href="{{ url_for(\'tile_details\', query_key=selected_project) }}">{{ summary_type.replace('_', ' ').title() }} Summary</a> → 
+            <a href="{{ url_for('tile_details', query_key=selected_project) }}">{{ summary_type.replace('_', ' ').title() }} Summary</a> → 
             {% if status_filter %}
-                <a href="{{ url_for(\'tile_details\', query_key=selected_project) }}">{{ selected_value }}</a> → 
+                <a href="{{ url_for('tile_details', query_key=selected_project) }}">{{ selected_value }}</a> → 
                 {{ status_filter }}
             {% else %}
                 {{ selected_value }}
