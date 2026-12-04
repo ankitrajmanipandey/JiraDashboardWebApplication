@@ -272,6 +272,9 @@
             {% if selected_value %}
             <input type="hidden" name="value" value="{{ selected_value }}">
             {% endif %}
+            {% if request.args.get('kpi') %}
+            <input type="hidden" name="kpi" value="{{ request.args.get('kpi') }}">
+            {% endif %}
 
             <div class="filter-group" style="display: flex; flex-direction: column; gap: 5px;">
                 <label style="font-weight: 600; color: #333;">Project</label>

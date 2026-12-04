@@ -264,25 +264,86 @@
 
         .trend-card {
             margin-bottom: 28px;
+            background: white;
+            padding: 20px;
+            border-radius: 15px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.05);
         }
 
-        .trend-card h2 {
-            color: #333;
-            font-size: 1.4em;
-            font-weight: 500;
-            margin-bottom: 6px;
+        .kpi-container {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 30px;
+            flex-wrap: wrap;
         }
 
-        .trend-card p {
+        .kpi-card {
+            flex: 1;
+            min-width: 150px;
+            background: white;
+            padding: 20px;
+            border-radius: 15px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+            text-align: center;
+            transition: transform 0.3s ease;
+            text-decoration: none;
+            color: inherit;
+            display: block;
+        }
+
+        .kpi-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 8px 25px rgba(0, 0, 0, 0.1);
+        }
+
+        .kpi-value {
+            font-size: 2.5em;
+            font-weight: 700;
+            color: #667eea;
+            margin-bottom: 5px;
+        }
+
+        .kpi-label {
+            font-size: 1em;
             color: #666;
-            margin-bottom: 16px;
+            font-weight: 500;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .charts-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .chart-card {
+            background: white;
+            padding: 20px;
+            border-radius: 15px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.05);
+        }
+
+        .chart-card h3 {
+            color: #333;
+            margin-bottom: 15px;
+            font-weight: 500;
+            text-align: center;
+        }
+
+        .chart-wrap {
+            position: relative;
+            height: 300px;
+            width: 100%;
         }
 
         .trend-chart-wrap {
             position: relative;
-            height: 360px;
+            height: 300px;
             width: 100%;
         }
+
     </style>
 </head>
 <body>
@@ -400,80 +461,186 @@
                 </small>
             </div>
         {% endif %}
-
-        {% if fortnight_trend %}
-        <div class="trend-card">
-            <h2>TruCap+ Fortnightly Ticket Trend</h2>
-            <p>Tickets created across the last six fortnights. The current fortnight counts tickets created through today.</p>
-            {% if fortnight_trend.error %}
-                <div class="error-message">
-                    <strong>Trend unavailable:</strong> {{ fortnight_trend.error }}
-                </div>
-            {% endif %}
-            <div class="trend-chart-wrap">
-                <canvas id="fortnightTrendChart" aria-label="TruCap+ tickets created over the last six fortnights"></canvas>
-            </div>
+        
+        <div style="text-align: right; margin-bottom: 10px; color: #666; font-size: 0.9em;">
+            Last Data Refresh: {{ refresh_time }}
         </div>
-        <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-        <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
-        <script>
-            (function () {
-                const labels = {{ fortnight_trend.labels | tojson }};
-                const counts = {{ fortnight_trend.counts | tojson }};
-                const canvas = document.getElementById('fortnightTrendChart');
-                if (!canvas || typeof Chart === 'undefined') {
-                    return;
-                }
-                const datalabels = window.ChartDataLabels;
-                new Chart(canvas, {
-                    type: 'bar',
-                    plugins: datalabels ? [datalabels] : [],
-                    data: {
-                        labels: labels,
-                        datasets: [{
-                            label: 'Tickets created',
-                            data: counts,
-                            backgroundColor: '#4CAF50',
-                            borderRadius: 6,
-                            maxBarThickness: 72
-                        }]
-                    },
-                    options: {
+
+        {% if kpis.total == 0 %}
+            <div class="no-data" style="margin: 40px 0; font-size: 1.2em; background: white; padding: 40px; border-radius: 15px; box-shadow: 0 4px 20px rgba(0,0,0,0.05);">
+                No tickets found for the selected project and reporting period.
+            </div>
+        {% else %}
+            <!-- Management KPI Cards -->
+            <div class="kpi-container">
+                <a href="{{ url_for('tile_tickets', query_key=selected_project, kpi='total') }}" class="kpi-card">
+                    <div class="kpi-value">{{ kpis.total }}</div>
+                    <div class="kpi-label">Total Tickets</div>
+                </a>
+                <a href="{{ url_for('tile_tickets', query_key=selected_project, kpi='open') }}" class="kpi-card">
+                    <div class="kpi-value" style="color: #ff9800;">{{ kpis.open }}</div>
+                    <div class="kpi-label">Open</div>
+                </a>
+                <a href="{{ url_for('tile_tickets', query_key=selected_project, kpi='in_progress') }}" class="kpi-card">
+                    <div class="kpi-value" style="color: #2196f3;">{{ kpis.in_progress }}</div>
+                    <div class="kpi-label">In Progress</div>
+                </a>
+                <a href="{{ url_for('tile_tickets', query_key=selected_project, kpi='resolved') }}" class="kpi-card">
+                    <div class="kpi-value" style="color: #4caf50;">{{ kpis.resolved }}</div>
+                    <div class="kpi-label">Resolved / Closed</div>
+                </a>
+                <a href="{{ url_for('tile_tickets', query_key=selected_project, kpi='high_priority') }}" class="kpi-card">
+                    <div class="kpi-value" style="color: #f44336;">{{ kpis.high_priority }}</div>
+                    <div class="kpi-label">High Priority</div>
+                </a>
+            </div>
+
+            <!-- Charts Section -->
+            <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+            <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
+
+            <div class="trend-card">
+                <h3 style="color: #333; margin-bottom: 15px; font-weight: 500; text-align: center;">Ticket Creation Trend</h3>
+                <div class="trend-chart-wrap">
+                    <canvas id="trendChart"></canvas>
+                </div>
+            </div>
+
+            <div class="charts-grid">
+                <div class="chart-card">
+                    <h3>Status Distribution</h3>
+                    <div class="chart-wrap">
+                        <canvas id="statusChart"></canvas>
+                    </div>
+                </div>
+                <div class="chart-card">
+                    <h3>Priority Distribution</h3>
+                    <div class="chart-wrap">
+                        <canvas id="priorityChart"></canvas>
+                    </div>
+                </div>
+                <div class="chart-card">
+                    <h3>Issue Type Distribution</h3>
+                    <div class="chart-wrap">
+                        <canvas id="issueTypeChart"></canvas>
+                    </div>
+                </div>
+                <div class="chart-card">
+                    <h3>Client-wise Distribution</h3>
+                    <div class="chart-wrap">
+                        <canvas id="clientChart"></canvas>
+                    </div>
+                </div>
+                <div class="chart-card">
+                    <h3>Assignee-wise Distribution</h3>
+                    <div class="chart-wrap">
+                        <canvas id="assigneeChart"></canvas>
+                    </div>
+                </div>
+            </div>
+
+            <script>
+                (function () {
+                    const chartData = {{ chart_data | tojson | safe }};
+                    const datalabels = window.ChartDataLabels;
+                    Chart.register(datalabels);
+
+                    function getDrilldownUrl(type, label) {
+                        const baseUrl = "{{ url_for('tile_tickets', query_key=selected_project) }}";
+                        return `${baseUrl}?summary_type=${type}&value=${encodeURIComponent(label)}`;
+                    }
+
+                    const commonOptions = {
                         responsive: true,
                         maintainAspectRatio: false,
-                        layout: { padding: { top: 28 } },
-                        plugins: {
-                            legend: { display: false },
-                            tooltip: {
-                                callbacks: {
-                                    label: function (context) {
-                                        return 'Tickets created: ' + context.parsed.y;
-                                    }
-                                }
-                            },
-                            datalabels: {
-                                anchor: 'end',
-                                align: 'end',
-                                color: '#333',
-                                font: { weight: '600' },
-                                formatter: function (value) { return value; }
+                        onClick: (event, elements, chart) => {
+                            if (elements.length > 0) {
+                                const index = elements[0].index;
+                                const label = chart.data.labels[index];
+                                if (chart.canvas.id === 'statusChart') window.location.href = getDrilldownUrl('status', label);
+                                else if (chart.canvas.id === 'priorityChart') window.location.href = getDrilldownUrl('priority', label);
+                                else if (chart.canvas.id === 'issueTypeChart') window.location.href = getDrilldownUrl('issue_type', label);
+                                else if (chart.canvas.id === 'clientChart') window.location.href = getDrilldownUrl('client', label);
+                                else if (chart.canvas.id === 'assigneeChart') window.location.href = getDrilldownUrl('assignee', label);
                             }
                         },
-                        scales: {
-                            y: {
-                                beginAtZero: true,
-                                ticks: { precision: 0 },
-                                title: { display: true, text: 'Tickets created' }
-                            },
-                            x: {
-                                ticks: { maxRotation: 40, minRotation: 0 },
-                                title: { display: true, text: 'Fortnight' }
+                        plugins: {
+                            legend: { position: 'right' },
+                            datalabels: {
+                                color: '#fff',
+                                font: { weight: 'bold' },
+                                formatter: (value, ctx) => {
+                                    let sum = 0;
+                                    let dataArr = ctx.chart.data.datasets[0].data;
+                                    dataArr.map(data => { sum += data; });
+                                    let percentage = (value * 100 / sum).toFixed(1) + "%";
+                                    return value > 0 ? value : '';
+                                }
                             }
                         }
+                    };
+
+                    const colors = [
+                        '#4CAF50', '#2196F3', '#FFC107', '#F44336', '#9C27B0',
+                        '#00BCD4', '#FF9800', '#795548', '#607D8B', '#E91E63', '#8BC34A'
+                    ];
+
+                    function createPieChart(ctxId, dataObj) {
+                        const labels = Object.keys(dataObj);
+                        const data = Object.values(dataObj);
+                        new Chart(document.getElementById(ctxId), {
+                            type: 'pie',
+                            data: {
+                                labels: labels,
+                                datasets: [{
+                                    data: data,
+                                    backgroundColor: colors.slice(0, labels.length)
+                                }]
+                            },
+                            options: commonOptions
+                        });
                     }
-                });
-            })();
-        </script>
+
+                    if(Object.keys(chartData.status).length > 0) createPieChart('statusChart', chartData.status);
+                    if(Object.keys(chartData.priority).length > 0) createPieChart('priorityChart', chartData.priority);
+                    if(Object.keys(chartData.issue_type).length > 0) createPieChart('issueTypeChart', chartData.issue_type);
+                    if(Object.keys(chartData.client).length > 0) createPieChart('clientChart', chartData.client);
+                    
+                    if(Object.keys(chartData.assignee).length > 0) createPieChart('assigneeChart', chartData.assignee);
+
+                    if(chartData.trend.labels.length > 0) {
+                        new Chart(document.getElementById('trendChart'), {
+                            type: 'bar',
+                            data: {
+                                labels: chartData.trend.labels,
+                                datasets: [{
+                                    label: 'Tickets Created',
+                                    data: chartData.trend.counts,
+                                    backgroundColor: '#667eea',
+                                    borderRadius: 4
+                                }]
+                            },
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                plugins: {
+                                    legend: { display: false },
+                                    datalabels: {
+                                        anchor: 'end',
+                                        align: 'end',
+                                        color: '#333',
+                                        formatter: (val) => val > 0 ? val : ''
+                                    }
+                                },
+                                scales: {
+                                    y: { beginAtZero: true, ticks: { precision: 0 } },
+                                    x: { ticks: { maxRotation: 45, minRotation: 45 } }
+                                }
+                            }
+                        });
+                    }
+                })();
+            </script>
         {% endif %}
 
         <!-- Summary Type Navigation -->

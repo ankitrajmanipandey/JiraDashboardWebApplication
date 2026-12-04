@@ -258,7 +258,7 @@ def build_fortnight_jql(project_key, start, today):
     )
 
 def generate_summary_by_type(tickets, summary_type):
-    """Generate summary based on the specified type (issue_type, client, priority) with status breakdown"""
+    """Generate summary based on the specified type (issue_type, client, priority, assignee) with status breakdown"""
     summary = {}
     total = 0
     all_statuses = set()  # Collect all unique statuses
@@ -285,6 +285,12 @@ def generate_summary_by_type(tickets, summary_type):
             if priority not in summary:
                 summary[priority] = {}
             summary[priority][status] = summary[priority].get(status, 0) + 1
+        elif summary_type == 'assignee':
+            # Extract assignee from the ticket
+            assignee = ticket.get('Assignee', 'Unassigned')
+            if assignee not in summary:
+                summary[assignee] = {}
+            summary[assignee][status] = summary[assignee].get(status, 0) + 1
         total += 1
     
     # Calculate totals for each category and status
@@ -684,6 +690,124 @@ def test_jira_connection():
 ADMIN_USERNAME = 'admin'
 ADMIN_PASSWORD = 'pass@123'
 
+def calculate_management_kpis(tickets):
+    kpis = {
+        'total': len(tickets),
+        'open': 0,
+        'in_progress': 0,
+        'resolved': 0,
+        'high_priority': 0
+    }
+    
+    resolved_statuses = {'closed', 'fulfilled', 'canceled', 'resolved', 'done'}
+    in_progress_statuses = {'in progress', 'pending pe', 'pending other team', 'working'}
+    high_priority_values = {'1', '2', 'high', 'critical', 'highest', 'priority 1', 'priority 2'}
+    
+    for ticket in tickets:
+        status = ticket.get('Status', '').lower()
+        priority = str(ticket.get('Priority', '')).lower()
+        
+        if status in resolved_statuses:
+            kpis['resolved'] += 1
+        else:
+            kpis['open'] += 1
+            if status in in_progress_statuses:
+                kpis['in_progress'] += 1
+                
+        if priority in high_priority_values:
+            kpis['high_priority'] += 1
+            
+    return kpis
+
+def generate_chart_data(tickets, calc_start, calc_end):
+    charts = {
+        'status': {},
+        'priority': {},
+        'issue_type': {},
+        'client': {},
+        'assignee': {},
+        'trend': {'labels': [], 'counts': []}
+    }
+    
+    # Distributions
+    for ticket in tickets:
+        status = ticket.get('Status', 'Unknown')
+        priority = ticket.get('Priority', 'None')
+        issue_type = ticket.get('Issue Type', 'Unknown')
+        client = ticket.get('Client Name', 'Unknown')
+        assignee = ticket.get('Assignee', 'Unassigned')
+        
+        charts['status'][status] = charts['status'].get(status, 0) + 1
+        charts['priority'][priority] = charts['priority'].get(priority, 0) + 1
+        charts['issue_type'][issue_type] = charts['issue_type'].get(issue_type, 0) + 1
+        charts['client'][client] = charts['client'].get(client, 0) + 1
+        charts['assignee'][assignee] = charts['assignee'].get(assignee, 0) + 1
+
+    # Client-wise logic: top N and Others
+    sorted_clients = sorted(charts['client'].items(), key=lambda x: x[1], reverse=True)
+    if len(sorted_clients) > 10:
+        top_clients = dict(sorted_clients[:10])
+        top_clients['Others'] = sum(v for k, v in sorted_clients[10:])
+        charts['client'] = top_clients
+
+    # Trend logic
+    tz = app_timezone()
+    delta = calc_end - calc_start
+    days = delta.days
+    
+    trend_dict = {}
+    
+    if days <= 45:
+        # Group by day
+        for ticket in tickets:
+            created = ticket_created_date(ticket.get('Raw Created'), tz)
+            if created and calc_start <= created <= calc_end:
+                date_str = created.strftime('%Y-%m-%d')
+                trend_dict[date_str] = trend_dict.get(date_str, 0) + 1
+                
+        curr = calc_start
+        while curr <= calc_end:
+            d_str = curr.strftime('%Y-%m-%d')
+            charts['trend']['labels'].append(curr.strftime('%d %b'))
+            charts['trend']['counts'].append(trend_dict.get(d_str, 0))
+            curr += timedelta(days=1)
+    elif days <= 90:
+        # Group by fortnight (14 days)
+        for ticket in tickets:
+            created = ticket_created_date(ticket.get('Raw Created'), tz)
+            if created and calc_start <= created <= calc_end:
+                delta_days = (created - calc_start).days
+                fortnight_idx = delta_days // 14
+                trend_dict[fortnight_idx] = trend_dict.get(fortnight_idx, 0) + 1
+        
+        curr = calc_start
+        idx = 0
+        while curr <= calc_end:
+            nxt = min(curr + timedelta(days=13), calc_end)
+            label = f"{curr.strftime('%d %b')} - {nxt.strftime('%d %b')}"
+            charts['trend']['labels'].append(label)
+            charts['trend']['counts'].append(trend_dict.get(idx, 0))
+            curr += timedelta(days=14)
+            idx += 1
+    else:
+        # Group by month
+        for ticket in tickets:
+            created = ticket_created_date(ticket.get('Raw Created'), tz)
+            if created and calc_start <= created <= calc_end:
+                date_str = created.strftime('%Y-%m')
+                trend_dict[date_str] = trend_dict.get(date_str, 0) + 1
+        
+        curr = calc_start.replace(day=1)
+        while curr <= calc_end:
+            d_str = curr.strftime('%Y-%m')
+            if d_str not in charts['trend']['labels']:
+                charts['trend']['labels'].append(curr.strftime('%b %Y'))
+                charts['trend']['counts'].append(trend_dict.get(d_str, 0))
+            nxt = curr + timedelta(days=32)
+            curr = nxt.replace(day=1)
+
+    return charts
+
 @app.route('/')
 def index():
     if 'username' in session:
@@ -771,22 +895,9 @@ def tile_details(query_key):
     if 'all_statuses' not in locals():
         all_statuses = []
 
-    fortnight_trend = None
-    if True:
-        project_key = project
-        try:
-            fortnight_trend = build_fortnight_trend(project_key, issues=tickets)
-        except Exception as e:
-            logger.exception("Fortnight trend failed for %s", query_key)
-            print(f"Fortnight trend failed for {query_key}: {e}")
-            periods = last_six_fortnights(datetime.now(app_timezone()).date())
-            fortnight_trend = {
-                "labels": [format_fortnight_label(start, end) for start, end in periods],
-                "counts": [0] * len(periods),
-                "error": f"Unexpected error: {e}",
-                "jql": None,
-            }
-    
+    kpis = calculate_management_kpis(tickets)
+    chart_data = generate_chart_data(tickets, calc_start, calc_end)
+
     return render_template(
         'tile_details.html',
         username=session['username'],
@@ -803,7 +914,8 @@ def tile_details(query_key):
         category_totals=category_totals,
         status_totals=status_totals,
         grand_total=grand_total,
-        fortnight_trend=fortnight_trend,
+        kpis=kpis,
+        chart_data=chart_data,
         projects=PROJECTS,
         periods=PERIODS,
         selected_project=project,
@@ -811,7 +923,8 @@ def tile_details(query_key):
         start_date=start_date,
         end_date=end_date,
         calc_start=calc_start,
-        calc_end=calc_end
+        calc_end=calc_end,
+        refresh_time=datetime.now(app_timezone()).strftime('%Y-%m-%d %H:%M')
     )
 
 @app.route('/tile/<query_key>/tickets')
@@ -838,10 +951,34 @@ def tile_tickets(query_key):
     summary_type = request.args.get('summary_type', 'status')
     selected_value = request.args.get('value')
     status_filter = request.args.get('status_filter')
+    kpi_filter = request.args.get('kpi')
     
     # Filter tickets based on parameters
     filtered_tickets = []
-    if selected_value:
+    page_title = "Tickets"
+    
+    if kpi_filter:
+        resolved_statuses = {'closed', 'fulfilled', 'canceled', 'resolved', 'done'}
+        in_progress_statuses = {'in progress', 'pending pe', 'pending other team', 'working'}
+        high_priority_values = {'1', '2', 'high', 'critical', 'highest', 'priority 1', 'priority 2'}
+
+        if kpi_filter == 'open':
+            filtered_tickets = [t for t in tickets if t.get('Status', '').lower() not in resolved_statuses]
+            page_title = "Open Tickets"
+        elif kpi_filter == 'in_progress':
+            filtered_tickets = [t for t in tickets if t.get('Status', '').lower() in in_progress_statuses]
+            page_title = "In Progress Tickets"
+        elif kpi_filter == 'resolved':
+            filtered_tickets = [t for t in tickets if t.get('Status', '').lower() in resolved_statuses]
+            page_title = "Resolved / Closed Tickets"
+        elif kpi_filter == 'high_priority':
+            filtered_tickets = [t for t in tickets if str(t.get('Priority', '')).lower() in high_priority_values]
+            page_title = "High Priority Tickets"
+        elif kpi_filter == 'total':
+            filtered_tickets = list(tickets)
+            page_title = "Total Tickets"
+            
+    elif selected_value:
         if summary_type == 'status':
             filtered_tickets = [t for t in tickets if t.get('Status', 'Unknown') == selected_value]
         elif summary_type == 'issue_type':
@@ -850,16 +987,19 @@ def tile_tickets(query_key):
             filtered_tickets = [t for t in tickets if t.get('Client Name', 'Unknown') == selected_value]
         elif summary_type == 'priority':
             filtered_tickets = [t for t in tickets if t.get('Priority', 'Unknown') == selected_value]
+        elif summary_type == 'assignee':
+            filtered_tickets = [t for t in tickets if t.get('Assignee', 'Unassigned') == selected_value]
         
         # Additional status filter if provided
         if status_filter:
             filtered_tickets = [t for t in filtered_tickets if t.get('Status', 'Unknown') == status_filter]
-    
-    # Generate page title
-    page_title = f"{selected_value}"
-    if status_filter:
-        page_title += f" - {status_filter}"
-    page_title += f" ({summary_type.replace('_', ' ').title()})"
+            
+        page_title = f"{selected_value}"
+        if status_filter:
+            page_title += f" - {status_filter}"
+        page_title += f" ({summary_type.replace('_', ' ').title()})"
+    else:
+        filtered_tickets = list(tickets)
     
     return render_template(
         'tile_tickets.html',
