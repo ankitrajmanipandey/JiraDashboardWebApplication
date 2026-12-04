@@ -157,7 +157,6 @@
     <div class="login-container">
         <div class="login-header">
             <h1>Jira Dashboard</h1>
-            <p>Admin Login</p>
         </div>
 
         {% if error %}
@@ -165,6 +164,7 @@
         {% endif %}
 
         <form method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
             <div class="form-group">
                 <label for="username">Username</label>
                 <input type="text" id="username" name="username" required>
@@ -173,20 +173,7 @@
                 <label for="password">Password</label>
                 <input type="password" id="password" name="password" required>
             </div>
-            <button type="submit" class="login-btn">Login</button>
-        </form>
-
-        <div class="demo-credentials">
-            <h4>Demo Credentials</h4>
-            <div class="credential-item">
-                <span class="credential-label">Username:</span>
-                <span class="credential-value">admin</span>
-            </div>
-            <div class="credential-item">
-                <span class="credential-label">Password:</span>
-                <span class="credential-value">pass@123</span>
-            </div>
-        </div>
+            <button type="submit" class="login-btn">Login</button>        </form>
     </div>
 </body>
 </html> 

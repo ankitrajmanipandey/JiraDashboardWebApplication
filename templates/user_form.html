@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ action }} User</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        .container {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 40px;
+            border-radius: 15px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+            width: 500px;
+        }
+        h2 {
+            margin-bottom: 20px;
+            color: #333;
+            font-weight: 300;
+        }
+        .form-group {
+            margin-bottom: 20px;
+        }
+        .form-group label {
+            display: block;
+            margin-bottom: 5px;
+            color: #555;
+        }
+        .form-group input[type="text"],
+        .form-group input[type="email"],
+        .form-group input[type="password"],
+        .form-group select {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 1em;
+        }
+        .form-group input[type="checkbox"] {
+            margin-right: 10px;
+        }
+        .btn {
+            background: #4a69bd;
+            color: white;
+            padding: 12px 20px;
+            border-radius: 8px;
+            border: none;
+            cursor: pointer;
+            font-size: 1em;
+            width: 100%;
+            transition: all 0.3s ease;
+        }
+        .btn:hover {
+            background: #3c5496;
+        }
+        .btn-cancel {
+            background: #ccc;
+            margin-top: 10px;
+            display: block;
+            text-align: center;
+            text-decoration: none;
+            color: #333;
+        }
+        .btn-cancel:hover {
+            background: #bbb;
+        }
+        .flashes {
+            list-style: none;
+            margin-bottom: 20px;
+        }
+        .flashes li {
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 10px;
+        }
+        .flashes .error { background: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>{{ action }} User</h2>
+        
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            <ul class="flashes">
+            {% for category, message in messages %}
+              <li class="{{ category }}">{{ message }}</li>
+            {% endfor %}
+            </ul>
+          {% endif %}
+        {% endwith %}
+
+        <form method="POST" id="userForm">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+            <div class="form-group">
+                <label>Username</label>
+                <input type="text" name="username" value="{{ user.username if user else '' }}" {% if action == 'Edit' %}readonly style="background: #eee;"{% else %}required{% endif %}>
+            </div>
+            <div class="form-group">
+                <label>Full Name</label>
+                <input type="text" name="full_name" value="{{ user.full_name if user else '' }}" required>
+            </div>
+            <div class="form-group">
+                <label>Email Address</label>
+                <input type="email" name="email" value="{{ user.email if user else '' }}" required>
+            </div>
+            <div class="form-group">
+                <label>Password {% if action == 'Edit' %}(leave blank to keep current){% endif %}</label>
+                <input type="password" name="password" {% if action == 'Add' %}required{% endif %}>
+            </div>
+            <div class="form-group">
+                <label>Role</label>
+                <select name="role">
+                    <option value="VIEWER" {% if user and user.role == 'VIEWER' %}selected{% endif %}>VIEWER</option>
+                    <option value="ADMIN" {% if user and user.role == 'ADMIN' %}selected{% endif %}>ADMIN</option>
+                </select>
+            </div>
+            {% if action == 'Edit' %}
+            <div class="form-group" style="display: flex; align-items: center;">
+                <input type="checkbox" name="is_active" id="is_active" {% if user and user.is_active %}checked{% endif %}>
+                <label for="is_active" style="margin-bottom: 0;">Account Active</label>
+            </div>
+            {% endif %}
+            
+            <button type="submit" class="btn" onclick="return confirmAction(event)">Save User</button>
+            <a href="{{ url_for('manage_users') }}" class="btn btn-cancel">Cancel</a>
+        </form>
+    </div>
+
+    <script>
+        function confirmAction(e) {
+            {% if action == 'Edit' %}
+            const roleSelect = document.querySelector('select[name="role"]');
+            const activeCheck = document.querySelector('input[name="is_active"]');
+            
+            const origRole = "{{ user.role if user else '' }}";
+            const origActive = "{{ 'true' if user and user.is_active else 'false' }}";
+            
+            if (origRole === 'ADMIN' && roleSelect.value === 'VIEWER') {
+                if (!confirm("Are you sure you want to remove the ADMIN role from this user?")) {
+                    e.preventDefault();
+                    return false;
+                }
+            }
+            if (origActive === 'true' && !activeCheck.checked) {
+                if (!confirm("Are you sure you want to deactivate this account?")) {
+                    e.preventDefault();
+                    return false;
+                }
+            }
+            {% endif %}
+            return true;
+        }
+    </script>
+</body>
+</html>

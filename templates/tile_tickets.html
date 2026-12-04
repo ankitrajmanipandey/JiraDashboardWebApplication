@@ -257,7 +257,10 @@
             </div>
         </div>
         <div class="user-info">
-            <span class="username">Welcome, {{ username }}!</span>
+            <span class="username">Welcome, {{ current_user.full_name }} ({{ current_user.role }})!</span>
+            {% if current_user.role == 'ADMIN' %}
+            <a href="{{ url_for('manage_users') }}" class="manage-btn" style="background: #2ed573; color: white; padding: 8px 20px; border-radius: 8px; text-decoration: none; font-weight: 500; transition: all 0.3s ease; box-shadow: 0 4px 6px rgba(46, 213, 115, 0.2); margin-right: 15px;">Manage Users</a>
+            {% endif %}
             <a href="{{ url_for('logout') }}" class="logout-btn">Logout</a>
         </div>
     </div>

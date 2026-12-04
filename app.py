@@ -1,7 +1,7 @@
 import sys
 import requests
 from requests.auth import HTTPBasicAuth
-from flask import Flask, render_template, request, redirect, url_for, session
+from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from datetime import datetime, timedelta, date, timezone
 from flask_caching import Cache
 from filelock import FileLock
@@ -9,19 +9,34 @@ import hashlib
 import calendar
 import logging
 import os
+import click
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 import re
-from flask_caching import Cache
-from filelock import FileLock
-import hashlib
+from functools import wraps
+
+from models import db, User
+from flask_wtf.csrf import CSRFProtect
+
 
 logger = logging.getLogger(__name__)
 
 load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = 'your_secret_key'  # Change this in production
+
+# Security and Config
+app.secret_key = os.environ.get('SECRET_KEY', os.urandom(24))
+app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL', 'sqlite:///csm_dashboard.db')
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+db.init_app(app)
+csrf = CSRFProtect(app)
+
+# Session Security
+app.config['SESSION_COOKIE_SECURE'] = os.environ.get('FLASK_ENV') == 'production'
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
 # --- Caching Config ---
 CACHE_TYPE = os.environ.get('CACHE_TYPE', 'FileSystemCache')
@@ -34,6 +49,54 @@ cache = Cache(config={
     'CACHE_DEFAULT_TIMEOUT': CACHE_DEFAULT_TIMEOUT
 })
 cache.init_app(app)
+
+@app.cli.command("create-admin")
+@click.argument("username")
+@click.argument("password")
+@click.argument("email")
+@click.argument("full_name")
+def create_admin(username, password, email, full_name):
+    """Create the initial administrator account."""
+    with app.app_context():
+        db.create_all()
+        if User.query.filter_by(username=username).first():
+            print(f"User {username} already exists.")
+            return
+        user = User(
+            username=username,
+            email=email,
+            full_name=full_name,
+            role='ADMIN',
+            is_active=True
+        )
+        user.set_password(password)
+        db.session.add(user)
+        db.session.commit()
+        print(f"Admin user {username} created successfully.")
+
+def login_required(f):
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if 'user_id' not in session:
+            return redirect(url_for('login'))
+        return f(*args, **kwargs)
+    return decorated_function
+
+def admin_required(f):
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if 'user_id' not in session or session.get('role') != 'ADMIN':
+            abort(403)
+        return f(*args, **kwargs)
+    return decorated_function
+
+@app.context_processor
+def inject_user():
+    user = None
+    if 'user_id' in session:
+        user = User.query.get(session['user_id'])
+    return dict(current_user=user)
+
 
 # --- Jira Config (for future flexibility, can be loaded from env/config) ---
 JIRA_HOST = os.environ.get('JIRA_HOST')
@@ -686,9 +749,6 @@ def test_jira_connection():
         print(f"Connection test failed: {e}")
 
 
-# Hardcoded admin credentials
-ADMIN_USERNAME = 'admin'
-ADMIN_PASSWORD = 'pass@123'
 
 def calculate_management_kpis(tickets):
     kpis = {
@@ -810,17 +870,30 @@ def generate_chart_data(tickets, calc_start, calc_end):
 
 @app.route('/')
 def index():
-    if 'username' in session:
+    if 'user_id' in session:
         return redirect(url_for('dashboard'))
     return redirect(url_for('login'))
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        username = request.form['username']
-        password = request.form['password']
-        if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
-            session['username'] = username
+        username = request.form.get('username')
+        password = request.form.get('password')
+        
+        user = User.query.filter_by(username=username).first()
+        if user and user.check_password(password):
+            if not user.is_active:
+                error = 'Your account is inactive. Please contact an administrator.'
+                return render_template('login.html', error=error)
+                
+            session.clear() # Prevent session fixation
+            session['user_id'] = user.id
+            session['username'] = user.username
+            session['role'] = user.role
+            
+            user.last_login_date = datetime.utcnow()
+            db.session.commit()
+            
             return redirect(url_for('dashboard'))
         else:
             error = 'Invalid credentials. Please try again.'
@@ -828,17 +901,15 @@ def login():
     return render_template('login.html')
 
 @app.route('/dashboard')
+@login_required
 def dashboard():
-    if 'username' not in session:
-        return redirect(url_for('login'))
     
     project, period, start_date, end_date = get_filters(request, session)
     return redirect(url_for('tile_details', query_key=project))
 
 @app.route('/tile/<query_key>')
+@login_required
 def tile_details(query_key):
-    if 'username' not in session:
-        return redirect(url_for('login'))
     
     # query_key is now treated as project
     if 'project' not in request.args and request.args.get('summary_type') is None and request.args.get('refresh') is None:
@@ -928,9 +999,8 @@ def tile_details(query_key):
     )
 
 @app.route('/tile/<query_key>/tickets')
+@login_required
 def tile_tickets(query_key):
-    if 'username' not in session:
-        return redirect(url_for('login'))
         
     project, period, start_date, end_date = get_filters(request, session)
     if query_key != project:
@@ -1025,8 +1095,78 @@ def tile_tickets(query_key):
 
 @app.route('/logout')
 def logout():
-    session.pop('username', None)
+    session.clear()
     return redirect(url_for('login'))
 
+
+
+@app.route('/users')
+@admin_required
+def manage_users():
+    users = User.query.all()
+    return render_template('users.html', users=users)
+
+@app.route('/users/add', methods=['GET', 'POST'])
+@admin_required
+def add_user():
+    if request.method == 'POST':
+        username = request.form.get('username')
+        full_name = request.form.get('full_name')
+        email = request.form.get('email')
+        password = request.form.get('password')
+        role = request.form.get('role')
+        
+        if User.query.filter_by(username=username).first():
+            flash('Username already exists.', 'error')
+            return redirect(url_for('add_user'))
+            
+        user = User(
+            username=username,
+            full_name=full_name,
+            email=email,
+            role=role
+        )
+        user.set_password(password)
+        db.session.add(user)
+        db.session.commit()
+        flash('User created successfully.', 'success')
+        return redirect(url_for('manage_users'))
+    return render_template('user_form.html', action='Add')
+
+@app.route('/users/edit/<int:user_id>', methods=['GET', 'POST'])
+@admin_required
+def edit_user(user_id):
+    user = User.query.get_or_404(user_id)
+    if request.method == 'POST':
+        user.full_name = request.form.get('full_name')
+        user.email = request.form.get('email')
+        user.role = request.form.get('role')
+        if request.form.get('password'):
+            user.set_password(request.form.get('password'))
+            
+        is_active = request.form.get('is_active') == 'on'
+        
+        # Prevent deactivating last admin
+        if not is_active and user.role == 'ADMIN':
+            admin_count = User.query.filter_by(role='ADMIN', is_active=True).count()
+            if admin_count <= 1 and user.is_active:
+                flash('Cannot deactivate the last active administrator.', 'error')
+                return redirect(url_for('edit_user', user_id=user.id))
+                
+        # Prevent removing admin role from last admin
+        if user.role != 'ADMIN' and getattr(user, '_original_role', user.role) == 'ADMIN':
+             admin_count = User.query.filter_by(role='ADMIN', is_active=True).count()
+             if admin_count <= 1:
+                flash('Cannot change the role of the last active administrator.', 'error')
+                return redirect(url_for('edit_user', user_id=user.id))
+        
+        user.is_active = is_active
+        db.session.commit()
+        flash('User updated successfully.', 'success')
+        return redirect(url_for('manage_users'))
+        
+    setattr(user, '_original_role', user.role)
+    return render_template('user_form.html', action='Edit', user=user)
+
 if __name__ == '__main__':
-    app.run(debug=True) 
+    app.run(debug=False) 
