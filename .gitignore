@@ -1,5 +1,6 @@
 # Flask-specific
 instance/
+flask_cache/
 .webassets-cache
 *.db
 *.sqlite

@@ -248,7 +248,7 @@
 <body>
     <div class="header">
         <div class="header-left">
-            <a href="{{ url_for('tile_details', query_key=query_key, summary_type=summary_type) }}" class="back-btn">
+            <a href="{{ url_for(\'tile_details\', query_key=selected_project) }}" class="back-btn">
                 ← Back to Summary
             </a>
             <div>
@@ -262,6 +262,93 @@
         </div>
     </div>
 
+    
+    <div class="filters-container" style="background: rgba(255, 255, 255, 0.95); padding: 20px; border-radius: 15px; margin-bottom: 20px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1); display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-end;">
+        <form method="GET" action="{{ url_for('tile_tickets', query_key=selected_project) }}" id="filter-form" style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-end; width: 100%;">
+            
+            {% if summary_type %}
+            <input type="hidden" name="summary_type" value="{{ summary_type }}">
+            {% endif %}
+            {% if selected_value %}
+            <input type="hidden" name="value" value="{{ selected_value }}">
+            {% endif %}
+
+            <div class="filter-group" style="display: flex; flex-direction: column; gap: 5px;">
+                <label style="font-weight: 600; color: #333;">Project</label>
+                <select name="project" onchange="document.getElementById('filter-form').submit()" style="padding: 10px; border-radius: 8px; border: 1px solid #ccc; font-size: 1em;">
+                    {% for p_key, p_name in projects.items() %}
+                        <option value="{{ p_key }}" {% if selected_project == p_key %}selected{% endif %}>{{ p_name }} ({{ p_key }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            
+            <div class="filter-group" style="display: flex; flex-direction: column; gap: 5px;">
+                <label style="font-weight: 600; color: #333;">Reporting Period</label>
+                <select name="period" id="period-select" onchange="toggleCustomDates(); if(this.value !== 'custom') document.getElementById('filter-form').submit();" style="padding: 10px; border-radius: 8px; border: 1px solid #ccc; font-size: 1em;">
+                    {% for period_key, period_name in periods.items() %}
+                        <option value="{{ period_key }}" {% if selected_period == period_key %}selected{% endif %}>{{ period_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            
+            <div id="custom-dates" style="display: {% if selected_period == 'custom' %}flex{% else %}none{% endif %}; gap: 15px; flex-wrap: wrap;">
+                <div class="filter-group" style="display: flex; flex-direction: column; gap: 5px;">
+                    <label style="font-weight: 600; color: #333;">Start Date</label>
+                    <input type="date" name="start_date" id="start_date" value="{{ start_date }}" max="{{ calc_end.strftime('%Y-%m-%d') }}" style="padding: 10px; border-radius: 8px; border: 1px solid #ccc;">
+                </div>
+                <div class="filter-group" style="display: flex; flex-direction: column; gap: 5px;">
+                    <label style="font-weight: 600; color: #333;">End Date</label>
+                    <input type="date" name="end_date" id="end_date" value="{{ end_date }}" max="{{ calc_end.strftime('%Y-%m-%d') }}" style="padding: 10px; border-radius: 8px; border: 1px solid #ccc;">
+                </div>
+                <div class="filter-group" style="display: flex; flex-direction: column; justify-content: flex-end;">
+                    <button type="submit" onclick="return validateCustomDates()" style="background: #4CAF50; color: white; padding: 10px 20px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold;">Apply</button>
+                </div>
+            </div>
+            
+            <div style="margin-left: auto; display: flex; flex-direction: column; justify-content: center;">
+                <div style="background: #e3f2fd; padding: 10px 15px; border-radius: 8px; color: #1976d2; font-size: 0.9em; font-weight: 500;">
+                    Currently viewing: {{ calc_start.strftime('%d-%b-%Y') }} to {{ calc_end.strftime('%d-%b-%Y') }}
+                </div>
+            </div>
+        </form>
+    </div>
+    
+    <script>
+        function toggleCustomDates() {
+            var period = document.getElementById('period-select').value;
+            var customDates = document.getElementById('custom-dates');
+            if (period === 'custom') {
+                customDates.style.display = 'flex';
+            } else {
+                customDates.style.display = 'none';
+            }
+        }
+        
+        function validateCustomDates() {
+            var period = document.getElementById('period-select').value;
+            if (period !== 'custom') return true;
+            
+            var start = document.getElementById('start_date').value;
+            var end = document.getElementById('end_date').value;
+            
+            if (!start || !end) {
+                alert('Please select both start and end dates.');
+                return false;
+            }
+            if (start > end) {
+                alert('Start date cannot be later than end date.');
+                return false;
+            }
+            
+            var today = new Date().toISOString().split('T')[0];
+            if (start > today || end > today) {
+                alert('Future dates are not allowed.');
+                return false;
+            }
+            return true;
+        }
+    </script>
+    
     <div class="content-container">
         {% if error %}
             <div class="error-message">
@@ -277,9 +364,9 @@
         <!-- Breadcrumb -->
         <div class="breadcrumb">
             <a href="{{ url_for('dashboard') }}">Dashboard</a> → 
-            <a href="{{ url_for('tile_details', query_key=query_key, summary_type=summary_type) }}">{{ summary_type.replace('_', ' ').title() }} Summary</a> → 
+            <a href="{{ url_for(\'tile_details\', query_key=selected_project) }}">{{ summary_type.replace('_', ' ').title() }} Summary</a> → 
             {% if status_filter %}
-                <a href="{{ url_for('tile_details', query_key=query_key, summary_type=summary_type, value=selected_value) }}">{{ selected_value }}</a> → 
+                <a href="{{ url_for(\'tile_details\', query_key=selected_project) }}">{{ selected_value }}</a> → 
                 {{ status_filter }}
             {% else %}
                 {{ selected_value }}

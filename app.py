@@ -1,13 +1,20 @@
+import sys
 import requests
 from requests.auth import HTTPBasicAuth
 from flask import Flask, render_template, request, redirect, url_for, session
 from datetime import datetime, timedelta, date, timezone
+from flask_caching import Cache
+from filelock import FileLock
+import hashlib
 import calendar
 import logging
 import os
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 import re
+from flask_caching import Cache
+from filelock import FileLock
+import hashlib
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +22,18 @@ load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = 'your_secret_key'  # Change this in production
+
+# --- Caching Config ---
+CACHE_TYPE = os.environ.get('CACHE_TYPE', 'FileSystemCache')
+CACHE_DIR = os.environ.get('CACHE_DIR', 'flask_cache')
+CACHE_DEFAULT_TIMEOUT = int(os.environ.get('CACHE_DEFAULT_TIMEOUT', 300)) # 5 minutes
+
+cache = Cache(config={
+    'CACHE_TYPE': CACHE_TYPE,
+    'CACHE_DIR': CACHE_DIR,
+    'CACHE_DEFAULT_TIMEOUT': CACHE_DEFAULT_TIMEOUT
+})
+cache.init_app(app)
 
 # --- Jira Config (for future flexibility, can be loaded from env/config) ---
 JIRA_HOST = os.environ.get('JIRA_HOST')
@@ -25,25 +44,52 @@ JIRA_API_TOKEN = os.environ.get('JIRA_API_TOKEN')
 ENABLE_TICKET_ENHANCEMENT = os.environ.get('ENABLE_TICKET_ENHANCEMENT', 'false').lower() == 'true'
 
 # --- Dynamic JQL Queries Configuration from .env ---
-def build_jql_queries_from_env():
-    queries = {}
-    # Find all keys ending with _JQL
-    jql_keys = [k for k in os.environ if k.endswith('_JQL')]
-    for jql_key in jql_keys:
-        prefix = jql_key[:-4]  # Remove _JQL
-        jql = os.environ.get(jql_key)
-        title = os.environ.get(f'{prefix}_TITLE', prefix)
-        desc = os.environ.get(f'{prefix}_DESC', '')
-        color = os.environ.get(f'{prefix}_COLOR', '#4CAF50')
-        queries[prefix] = {
-            'jql': jql,
-            'title': title,
-            'description': desc,
-            'color': color
-        }
-    return queries
 
-JQL_QUERIES = build_jql_queries_from_env()
+PROJECTS = {'TC': 'TruCap+', 'TBR': 'TruBot'}
+PERIODS = {'15': 'Last 15 days', '30': 'Last 30 days', '90': 'Last 90 days', 'custom': 'Custom Date Range'}
+
+def get_filters(request, session):
+    # Handle incoming GET parameters
+    if 'project' in request.args:
+        session['project'] = request.args.get('project')
+    if 'period' in request.args:
+        session['period'] = request.args.get('period')
+    if 'start_date' in request.args:
+        session['start_date'] = request.args.get('start_date')
+    if 'end_date' in request.args:
+        session['end_date'] = request.args.get('end_date')
+
+    project = session.get('project', 'TC')
+    if project not in PROJECTS:
+        project = 'TC'
+        
+    period = session.get('period', '15')
+    if period not in PERIODS:
+        period = '15'
+        
+    start_date = session.get('start_date', '')
+    end_date = session.get('end_date', '')
+    
+    return project, period, start_date, end_date
+
+def generate_dynamic_jql(project, period, start_date_str, end_date_str):
+    tz = app_timezone()
+    now = datetime.now(tz)
+    
+    if period == 'custom' and start_date_str and end_date_str:
+        start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+        end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+    else:
+        days = int(period) if period in ['15', '30', '90'] else 15
+        end_date = now.date()
+        start_date = end_date - timedelta(days=days)
+        
+    # Exclusive upper bound
+    end_exclusive = end_date + timedelta(days=1)
+    
+    jql = f'project = {project} AND created >= "{start_date.isoformat()}" AND created < "{end_exclusive.isoformat()}" ORDER BY created DESC'
+    return jql, start_date, end_date
+
 
 # --- Helper Functions ---
 def get_customfield_value(field):
@@ -170,13 +216,19 @@ def count_issues_by_fortnight(issues, periods, today, tz):
     counts = [0] * len(periods)
     seen = set()
     for issue in issues or []:
-        issue_key = issue.get('key') or issue.get('id')
+        if 'Jira ID' in issue:
+            issue_key = issue['Jira ID']
+            created_value = issue.get('Raw Created')
+        else:
+            issue_key = issue.get('key') or issue.get('id')
+            fields = issue.get('fields') or {}
+            created_value = fields.get('created', issue.get('created'))
+            
         if issue_key:
             if issue_key in seen:
                 continue
             seen.add(issue_key)
-        fields = issue.get('fields') or {}
-        created_value = fields.get('created', issue.get('created'))
+            
         created_on = ticket_created_date(created_value, tz)
         if created_on is None or created_on > today:
             continue
@@ -249,6 +301,60 @@ def generate_summary_by_type(tickets, summary_type):
             status_totals[status] = status_totals.get(status, 0) + count
     
     return summary, total, sorted(list(all_statuses)), category_totals, status_totals, grand_total
+
+def get_cache_key(jql_query, query_key=None, max_results=None, is_fortnight=False):
+    """Generate a unique cache key for a given Jira query."""
+    key_base = f"{jql_query}_{query_key}_{max_results}_{is_fortnight}"
+    return "jira_" + hashlib.md5(key_base.encode('utf-8')).hexdigest()
+
+def get_cached_jira_data(jql_query, query_key=None, max_results=None, is_fortnight=False, force_refresh=False):
+    """Centralized service to fetch and cache Jira data."""
+    cache_key = get_cache_key(jql_query, query_key, max_results, is_fortnight)
+    
+    if not force_refresh:
+        cached_data = cache.get(cache_key)
+        if cached_data is not None:
+            logger.info(f"Cache hit for {cache_key}")
+            return cached_data, None
+            
+    logger.info(f"Cache miss for {cache_key}. Fetching from Jira...")
+    
+    # Use filelock to prevent dogpiling (simultaneous API calls for same uncached query)
+    if CACHE_TYPE == 'FileSystemCache':
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        lock_path = os.path.join(CACHE_DIR, f"{cache_key}.lock")
+        lock = FileLock(lock_path, timeout=60)
+    else:
+        # Dummy lock for other backends
+        from contextlib import nullcontext
+        lock = nullcontext()
+        
+    try:
+        with lock:
+            # Check cache again inside the lock
+            if not force_refresh:
+                cached_data = cache.get(cache_key)
+                if cached_data is not None:
+                    logger.info(f"Cache hit after acquiring lock for {cache_key}")
+                    return cached_data, None
+            
+            # Fetch data
+            if is_fortnight:
+                data, error = fetch_issue_created_fields(jql_query)
+            else:
+                data, error = fetch_jira_tickets(jql_query, query_key, max_results)
+                
+            # Cache valid responses
+            if error is None:
+                cache.set(cache_key, data)
+                
+            return data, error
+    except Exception as e:
+        logger.exception(f"Error in centralized Jira fetch for {cache_key}: {e}")
+        # Fallback to direct fetch on lock/cache failure
+        if is_fortnight:
+            return fetch_issue_created_fields(jql_query)
+        return fetch_jira_tickets(jql_query, query_key, max_results)
 
 def fetch_jira_tickets(jql_query, query_key, max_results=None):
     """Fetch tickets for a JQL query, including status, type, client, and priority."""
@@ -387,7 +493,7 @@ def build_fortnight_trend(project_key, today=None, tz=None, issues=None):
     error = None
     jql = build_fortnight_jql(project_key, periods[0][0], today)
     if issues is None:
-        issues, error = fetch_issue_created_fields(jql)
+        issues, error = get_cached_jira_data(jql, is_fortnight=True)
 
     counts = count_issues_by_fortnight(issues, periods, today, tz)
     return {
@@ -429,7 +535,7 @@ def process_jira_response(data, query_key):
             priority = priority_field.get('name', 'None') if priority_field else 'None'
             
             # Extract client name using different custom field IDs based on query
-            if 'TRUBOT' in query_key.upper():
+            if 'TRUBOT' in query_key.upper() or 'TBR' in query_key.upper():
                 client_name = get_customfield_value(fields.get('customfield_11600'))
             else:
                 client_name = get_customfield_value(fields.get('customfield_11301'))
@@ -449,6 +555,7 @@ def process_jira_response(data, query_key):
                 'Reporter': get_customfield_value(fields.get('reporter')),
                 'Assignee': assignee,
                 'Created': format_date(fields.get('created', '')),
+                'Raw Created': fields.get('created', ''),
                 'Updated': format_date(fields.get('updated', '')),
                 'Status': status_field.get('name', ''),
                 'Status Category': status_category,
@@ -467,6 +574,7 @@ def process_jira_response(data, query_key):
                 'Reporter': issue.get('reporter', 'Unknown'),
                 'Assignee': issue.get('assignee', 'Unassigned'),
                 'Created': format_date(issue.get('created', '')),
+                'Raw Created': issue.get('created', ''),
                 'Updated': format_date(issue.get('updated', '')),
                 'Status': issue.get('status', 'Unknown'),
                 'Status Category': issue.get('statusCategory', ''),
@@ -599,39 +707,35 @@ def login():
 def dashboard():
     if 'username' not in session:
         return redirect(url_for('login'))
-
-    # Only build tile metadata, no ticket fetching
-    tile_data = {}
-    for query_key, query_config in JQL_QUERIES.items():
-        tile_data[query_key] = {
-            'title': query_config['title'],
-            'description': query_config['description'],
-            'color': query_config['color'],
-        }
-
-    return render_template('dashboard.html', username=session['username'], tile_data=tile_data)
+    
+    project, period, start_date, end_date = get_filters(request, session)
+    return redirect(url_for('tile_details', query_key=project))
 
 @app.route('/tile/<query_key>')
 def tile_details(query_key):
     if 'username' not in session:
         return redirect(url_for('login'))
     
-    if query_key not in JQL_QUERIES:
-        return redirect(url_for('dashboard'))
+    # query_key is now treated as project
+    if 'project' not in request.args and request.args.get('summary_type') is None and request.args.get('refresh') is None:
+        session['project'] = query_key
     
-    query_config = JQL_QUERIES[query_key]
+    project, period, start_date, end_date = get_filters(request, session)
     
-    # Add better error handling for API issues
-    try:
-        tickets, error = fetch_jira_tickets(query_config['jql'], query_key)
-        if error:
-            print(f"Error fetching tickets for {query_key}: {error}")
-            # Continue with empty tickets list to show the UI structure
+    # If URL project doesn't match session, redirect to ensure consistency
+    if query_key != project:
+        return redirect(url_for('tile_details', query_key=project))
+        
+    jql_query, calc_start, calc_end = generate_dynamic_jql(project, period, start_date, end_date)
+    
+    force_refresh = request.args.get('refresh', 'false').lower() == 'true'
+    
+    # Use centralized caching service
+    tickets, error = get_cached_jira_data(jql_query, project, force_refresh=force_refresh)
+    if error:
+        print(f"Error fetching tickets for {query_key}: {error}")
+        if not tickets:
             tickets = []
-    except Exception as e:
-        print(f"Exception in fetch_jira_tickets: {e}")
-        tickets = []
-        error = f"Unexpected error: {str(e)}"
     
     # Get summary type from query parameter (default to 'status')
     summary_type = request.args.get('summary_type', 'status')
@@ -668,10 +772,10 @@ def tile_details(query_key):
         all_statuses = []
 
     fortnight_trend = None
-    if is_trucap_dashboard(query_key, query_config.get('jql', '')):
-        project_key = project_key_from_jql(query_config.get('jql', '')) or 'TC'
+    if True:
+        project_key = project
         try:
-            fortnight_trend = build_fortnight_trend(project_key)
+            fortnight_trend = build_fortnight_trend(project_key, issues=tickets)
         except Exception as e:
             logger.exception("Fortnight trend failed for %s", query_key)
             print(f"Fortnight trend failed for {query_key}: {e}")
@@ -686,8 +790,8 @@ def tile_details(query_key):
     return render_template(
         'tile_details.html',
         username=session['username'],
-        title=query_config['title'],
-        description=query_config['description'],
+        title=f"{PROJECTS[project]} Dashboard",
+        description=f"Tickets for {PROJECTS[project]} ({'Custom Date Range' if period == 'custom' else PERIODS[period]})",
         tickets=None,  # Don't show tickets on summary page
         error=error,
         total_tickets=total_tickets,
@@ -699,30 +803,36 @@ def tile_details(query_key):
         category_totals=category_totals,
         status_totals=status_totals,
         grand_total=grand_total,
-        fortnight_trend=fortnight_trend
+        fortnight_trend=fortnight_trend,
+        projects=PROJECTS,
+        periods=PERIODS,
+        selected_project=project,
+        selected_period=period,
+        start_date=start_date,
+        end_date=end_date,
+        calc_start=calc_start,
+        calc_end=calc_end
     )
 
 @app.route('/tile/<query_key>/tickets')
 def tile_tickets(query_key):
     if 'username' not in session:
         return redirect(url_for('login'))
+        
+    project, period, start_date, end_date = get_filters(request, session)
+    if query_key != project:
+        return redirect(url_for('tile_tickets', query_key=project, **request.args))
+        
+    jql_query, calc_start, calc_end = generate_dynamic_jql(project, period, start_date, end_date)
     
-    if query_key not in JQL_QUERIES:
-        return redirect(url_for('dashboard'))
+    force_refresh = request.args.get('refresh', 'false').lower() == 'true'
     
-    query_config = JQL_QUERIES[query_key]
-    
-    # Add better error handling for API issues
-    try:
-        tickets, error = fetch_jira_tickets(query_config['jql'], query_key)
-        if error:
-            print(f"Error fetching tickets for {query_key}: {error}")
-            # Continue with empty tickets list to show the UI structure
+    # Use centralized caching service
+    tickets, error = get_cached_jira_data(jql_query, project, force_refresh=force_refresh)
+    if error:
+        print(f"Error fetching tickets for {query_key}: {error}")
+        if not tickets:
             tickets = []
-    except Exception as e:
-        print(f"Exception in fetch_jira_tickets: {e}")
-        tickets = []
-        error = f"Unexpected error: {str(e)}"
     
     # Get filter parameters
     summary_type = request.args.get('summary_type', 'status')
@@ -755,14 +865,22 @@ def tile_tickets(query_key):
         'tile_tickets.html',
         username=session['username'],
         title=page_title,
-        description=query_config['description'],
+        description=f"Tickets for {PROJECTS[project]} ({'Custom Date Range' if period == 'custom' else PERIODS[period]})",
         tickets=filtered_tickets,
         error=error,
         summary_type=summary_type,
         selected_value=selected_value,
         status_filter=status_filter,
         query_key=query_key,
-        JIRA_HOST=JIRA_HOST
+        JIRA_HOST=JIRA_HOST,
+        projects=PROJECTS,
+        periods=PERIODS,
+        selected_project=project,
+        selected_period=period,
+        start_date=start_date,
+        end_date=end_date,
+        calc_start=calc_start,
+        calc_end=calc_end
     )
 
 @app.route('/logout')
